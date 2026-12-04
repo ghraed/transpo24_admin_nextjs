@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
+  Download,
+  Eye,
   FileText,
   Loader2,
   MapPin,
@@ -58,6 +60,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { showTestNotification } from "@/lib/web-push";
+import { axiosInstance } from "@/providers/data-provider";
 
 type ReviewStatus =
   | "PENDING_REVIEW"
@@ -660,6 +663,52 @@ function VehicleReviewCard({ vehicle, isMutating, onApprove }: { vehicle: Driver
 }
 
 function DocumentRow({ document }: { document: DriverReviewDocument }) {
+  const [open, setOpen] = React.useState(false);
+  const [preview, setPreview] = React.useState<{ url: string; type: "image" | "pdf"; extension: string } | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      setPreview(null);
+      setError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    setLoading(true);
+    setError(null);
+
+    axiosInstance.get<Blob>(toAbsoluteDocumentUrl(document.url), {
+      responseType: "blob",
+      signal: controller.signal,
+    }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      const formats: Record<string, { type: "image" | "pdf"; extension: string }> = {
+        "application/pdf": { type: "pdf", extension: "pdf" },
+        "image/jpeg": { type: "image", extension: "jpg" },
+        "image/png": { type: "image", extension: "png" },
+        "image/webp": { type: "image", extension: "webp" },
+      };
+      const format = formats[data.type];
+      if (!format) throw new Error("This file type cannot be previewed.");
+      objectUrl = URL.createObjectURL(data);
+      setPreview({ url: objectUrl, ...format });
+    }).catch((reason: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : "Could not load this document.");
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [open, document.url]);
+
   return (
     <div className="rounded-xl border border-border/70 bg-background p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -668,18 +717,30 @@ function DocumentRow({ document }: { document: DriverReviewDocument }) {
       </div>
       <div className="mt-2 flex flex-wrap gap-3 text-sm text-muted-foreground">
         <span>Uploaded: {formatDate(document.uploadedAt)}</span>
-        <a
-          className="font-medium text-primary underline-offset-4 hover:underline"
-          href={toAbsoluteDocumentUrl(document.url)}
-          rel="noreferrer"
-          target="_blank"
-        >
-          Open file
-        </a>
+        <button className="inline-flex items-center gap-1.5 font-medium text-primary underline-offset-4 hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={() => setOpen(true)} type="button">
+          <Eye className="size-4" aria-hidden="true" /> Preview file
+        </button>
       </div>
       {document.rejectionReason ? (
         <p className="mt-2 text-sm text-destructive">{document.rejectionReason}</p>
       ) : null}
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="flex max-h-[90dvh] w-[min(96vw,1000px)] max-w-none flex-col gap-0 overflow-hidden p-0">
+          <DialogHeader className="border-b px-6 py-5 pr-14">
+            <DialogTitle className="flex items-center gap-2 text-lg"><FileText className="size-5 text-primary" aria-hidden="true" />{formatStatus(document.type)}</DialogTitle>
+            <DialogDescription>Uploaded {formatDate(document.uploadedAt)} · {formatStatus(document.status)}</DialogDescription>
+          </DialogHeader>
+          <div className="flex min-h-[300px] flex-1 items-center justify-center overflow-auto bg-muted/40 p-4 sm:p-6">
+            {loading ? <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="size-5 animate-spin" aria-hidden="true" /> Loading document…</div> : null}
+            {error ? <p className="max-w-md text-center text-sm text-destructive" role="alert">{error}</p> : null}
+            {/* Private blob URLs are created in the browser and cannot use the Next image optimizer. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {preview?.type === "image" ? <img alt={`${formatStatus(document.type)} document`} className="max-h-[65dvh] max-w-full rounded-lg object-contain shadow-sm" src={preview.url} /> : null}
+            {preview?.type === "pdf" ? <iframe className="h-[65dvh] w-full rounded-lg border bg-background" src={preview.url} title={`${formatStatus(document.type)} document preview`} /> : null}
+          </div>
+          {preview ? <DialogFooter className="border-t px-6 py-3"><Button asChild size="sm" variant="outline"><a download={`${document.type.toLowerCase()}.${preview.extension}`} href={preview.url}><Download className="size-4" aria-hidden="true" /> Download</a></Button></DialogFooter> : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
